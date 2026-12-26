@@ -24,7 +24,7 @@ let type_of_string = function
   | "meth" -> Method
   | "inst" -> Instance
   | "var" -> Variable
-  | "defax" | "prfax" | "ax" -> Axiom
+  | "defax" | "prfax" | "ax" | "symb" -> Axiom
   | "abbrev" | "syndef" -> Abbreviation
   | "not" -> Notation
   | "lib" -> Library

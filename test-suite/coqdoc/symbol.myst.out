@@ -1,0 +1,13 @@
+```{coq}
+```
+Symbols and rewrite rules 
+```{coq}
+
+Symbol pplus : nat -> nat -> nat.
+
+Rewrite Rules pplus_rules :=
+| pplus ?n 0 => ?n
+| pplus ?n (S ?m) => S (pplus ?n ?m).
+
+Definition double n := pplus n n.
+```

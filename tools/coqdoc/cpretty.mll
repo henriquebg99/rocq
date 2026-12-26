@@ -382,6 +382,8 @@ let decl_token =
   | "Axiom" 's'?
   | "Conjecture"
   | "Primitive"
+  | "Symbol" 's'?
+  | "Rewrite" space+ "Rule" 's'?
   | "Constraint"
   | "Universe"
   | "Universes"

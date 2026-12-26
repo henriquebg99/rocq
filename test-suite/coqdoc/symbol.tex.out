@@ -1,0 +1,39 @@
+\documentclass[12pt]{report}
+\usepackage[utf8x]{inputenc}
+
+%Warning: tipa declares many non-standard macros used by utf8x to
+%interpret utf8 characters but extra packages might have to be added
+%such as "textgreek" for Greek letters not already in tipa
+%or "stmaryrd" for mathematical symbols.
+%Utf8 codes missing a LaTeX interpretation can be defined by using
+%\DeclareUnicodeCharacter{code}{interpretation}.
+%Use coqdoc's option -p to add new packages or declarations.
+\usepackage{tipa}
+
+\usepackage[T1]{fontenc}
+\usepackage{fullpage}
+\usepackage{coqdoc}
+\usepackage{amsmath,amssymb}
+\usepackage{url}
+\begin{document}
+\coqlibrary{Coqdoc.symbol}{Library }{Coqdoc.symbol}
+
+\begin{coqdoccode}
+\end{coqdoccode}
+Symbols and rewrite rules 
+\begin{coqdoccode}
+\coqdocemptyline
+\coqdocnoindent
+\coqdockw{Symbol} \coqdef{Coqdoc.symbol.pplus}{pplus}{\coqdocaxiom{pplus}} : \coqexternalref{nat}{http://coq.inria.fr/stdlib/Corelib.Init.Datatypes}{\coqdocinductive{nat}} \coqexternalref{::type scope:x '->' x}{http://coq.inria.fr/stdlib/Corelib.Init.Notations}{\coqdocnotation{\ensuremath{\rightarrow}}} \coqexternalref{nat}{http://coq.inria.fr/stdlib/Corelib.Init.Datatypes}{\coqdocinductive{nat}} \coqexternalref{::type scope:x '->' x}{http://coq.inria.fr/stdlib/Corelib.Init.Notations}{\coqdocnotation{\ensuremath{\rightarrow}}} \coqexternalref{nat}{http://coq.inria.fr/stdlib/Corelib.Init.Datatypes}{\coqdocinductive{nat}}.\coqdoceol
+\coqdocemptyline
+\coqdocnoindent
+\coqdockw{Rewrite Rules} \coqdocvar{pplus\_rules} :=\coqdoceol
+\coqdocnoindent
+\ensuremath{|} \coqref{Coqdoc.symbol.pplus}{\coqdocaxiom{pplus}} ?\coqdocvar{n} 0 \ensuremath{\Rightarrow} ?\coqdocvar{n}\coqdoceol
+\coqdocnoindent
+\ensuremath{|} \coqref{Coqdoc.symbol.pplus}{\coqdocaxiom{pplus}} ?\coqdocvar{n} (\coqexternalref{S}{http://coq.inria.fr/stdlib/Corelib.Init.Datatypes}{\coqdocconstructor{S}} ?\coqdocvar{m}) \ensuremath{\Rightarrow} \coqexternalref{S}{http://coq.inria.fr/stdlib/Corelib.Init.Datatypes}{\coqdocconstructor{S}} (\coqref{Coqdoc.symbol.pplus}{\coqdocaxiom{pplus}} ?\coqdocvar{n} ?\coqdocvar{m}).\coqdoceol
+\coqdocemptyline
+\coqdocnoindent
+\coqdockw{Definition} \coqdef{Coqdoc.symbol.double}{double}{\coqdocdefinition{double}} \coqdef{Coqdoc.symbol.n:1}{n}{\coqdocbinder{n}} := \coqref{Coqdoc.symbol.pplus}{\coqdocaxiom{pplus}} \coqref{Coqdoc.symbol.n:1}{\coqdocvariable{n}} \coqref{Coqdoc.symbol.n:1}{\coqdocvariable{n}}.\coqdoceol
+\end{coqdoccode}
+\end{document}
