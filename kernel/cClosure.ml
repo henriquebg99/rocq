@@ -1280,7 +1280,7 @@ let rec resubst subs v =
 
 and resubst_union subs = function
   | Regular v -> Regular (resubst subs v)
-  | HigherOrder _ -> assert false
+  | HigherOrder (n, v) -> HigherOrder (n, resubst (subs_liftn n subs) v)
 
 and comp_subs subs s =
   on_fst (Esubst.comp resubst_union lift_union subs) s
