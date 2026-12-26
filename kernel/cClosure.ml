@@ -2827,6 +2827,9 @@ and knr_ret : type a. _ -> _ -> pat_state: a depth -> ?failed: _ -> _ -> a =
   | RedPattern.Cons (patt, pat_state) ->
       (* Stack purification is needed before entering the matcher machinery *)
       let m, stk = strip_update_shift i in
+      (* Purification stops at the first fixpoint, but the matcher drops the stack of a stuck
+         fixpoint: unlock the terms to update that remain in it, as in [whd_stack] *)
+      let () = if List.exists (function[@ocaml.warning "-4"] Zupdate _ -> true | _ -> false) stk then ignore (zip m stk) in
       RedPattern.match_head knred info tab ~pat_state patt m stk
   | RedPattern.Nil b ->
     let () = update_time ~force:true tab (fctx @@ fst i) in
