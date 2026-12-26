@@ -193,10 +193,12 @@ let check_rhs env holes_profile rhs =
   let rec check i c = match Constr.kind c with
     | App (f, args) when Constr.isRel f ->
         let n = Constr.destRel f in
-        if n <= i then () else
+        if n > i then begin
           if n - i > Array.length holes_profile then CErrors.anomaly Pp.(str "Malformed right-hand-side substitution site");
           let d = holes_profile.(n-i-1) in
-          if Array.length args >= d then () else CErrors.anomaly Pp.(str "Malformed right-hand-side substitution site")
+          if Array.length args < d then CErrors.anomaly Pp.(str "Malformed right-hand-side substitution site")
+        end;
+        Array.iter (check i) args
     | Rel n when n > i ->
         if n - i > Array.length holes_profile then CErrors.anomaly Pp.(str "Malformed right-hand-side substitution site");
         let d = holes_profile.(n-i-1) in
