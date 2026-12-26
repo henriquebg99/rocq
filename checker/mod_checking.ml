@@ -156,7 +156,13 @@ and get_holes_profiles_headelim env nargs ndecls lincheck (h, el) =
 
 and get_holes_profiles_parg env nargs ndecls lincheck = function
   | EHoleIgnored -> lincheck
-  | EHole i -> Partial_subst.add_term i nargs lincheck
+  | EHole i ->
+    begin match Partial_subst.get_term lincheck i with
+    | None -> Partial_subst.add_term i nargs lincheck
+    | Some n ->
+      if Int.equal n 0 && Int.equal nargs 0 then lincheck
+      else CErrors.anomaly Pp.(str "Pattern variable used under different numbers of binders.")
+    end
   | ERigid hel ->
       get_holes_profiles_headelim env nargs ndecls lincheck hel
 
@@ -225,7 +231,7 @@ let check_rhs_universes env (_, nvarqs, nvarus) rhs =
 
 let check_rewrite_rule env lab i (symb, rule) =
   Flags.if_verbose Feedback.msg_notice (str "  checking rule:" ++ Id.print lab ++ str"#" ++ Pp.int i);
-  let { nvars; lhs_pat; rhs } = rule in
+  let { nvars; lhs_pat; rhs; equalities } = rule in
   let symb_cb = Environ.lookup_constant symb env in
   let () =
     match symb_cb.const_body with Symbol _ -> ()
@@ -235,8 +241,12 @@ let check_rewrite_rule env lab i (symb, rule) =
   let lincheck = check_instance_mask env symb_cb.const_universes (fst lhs_pat) lincheck in
   let lincheck = get_holes_profiles env 0 0 lincheck (snd lhs_pat) in
   let holes_profile, _, _ = Partial_subst.to_arrays lincheck in
-  check_rhs env holes_profile rhs;
-  check_rhs_universes env nvars rhs
+  let check_term c =
+    check_rhs env holes_profile c;
+    check_rhs_universes env nvars c
+  in
+  check_term rhs;
+  List.iter (fun (a, b) -> check_term a; check_term b) equalities
 
 let check_rewrite_rules_body env lab rrb =
   List.iteri (check_rewrite_rule env lab) rrb.rewrules_rules

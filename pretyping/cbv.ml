@@ -167,6 +167,7 @@ end)
 
 type cbv_infos = {
   env : Environ.env;
+  conv_env : Environ.env; (* [env] extended with the binders crossed so far, for non-linear patterns *)
   tab : (cbv_value, Empty.t, bool * Declarations.machine_rewrite_rule list) Declarations.constant_def KeyTable.t;
   reds : RedFlags.reds;
   sigma : Evd.evar_map;
@@ -774,7 +775,11 @@ and cbv_match_arg_pattern info env ctx psubst p t =
   let open Declarations in
   let t' = it_mkLambda_or_LetIn info ctx t in
   match p with
-  | EHole i -> Partial_subst.add_term i t' psubst
+  | EHole i ->
+    begin match Partial_subst.get_term psubst i with
+    | None -> Partial_subst.add_term i t' psubst
+    | Some t0 -> if Reductionops.is_conv info.conv_env info.sigma (EConstr.of_constr (reify_value t0)) (EConstr.of_constr (reify_value t')) then psubst else raise PatternFailure
+    end
   | EHoleIgnored -> psubst
   | ERigid (ph, es) ->
       let t, stk = destack t TOP in
@@ -786,6 +791,8 @@ and cbv_match_arg_pattern info env ctx psubst p t =
 
 and cbv_match_arg_pattern_lift info env ctx n psubst p t =
   let env = subs_liftn n env in
+  (* the first [n] declarations of [ctx] are the binders being crossed *)
+  let info = { info with conv_env = Environ.push_rel_context (List.firstn n ctx) info.conv_env } in
   cbv_match_arg_pattern info env ctx psubst p
     (cbv_stack_term info TOP env t)
 
@@ -876,9 +883,9 @@ and cbv_apply_rule info env ctx psubst es stk =
       let ntys_ret = Inductive.expand_arity specif (ci.ci_ind, u) pms (fst p) in
       let ntys_ret = apply_env_context env ntys_ret in
       let ntys_brs = Inductive.expand_branch_contexts specif u pms brs in
-      let brs = Array.map2 (fun ctx' br -> List.length ctx', ctx' @ ctx, (snd br)) ntys_brs brs in
+      let brs = Array.map2 (fun ctx' br -> List.length ctx', apply_env_context env ctx' @ ctx, (snd br)) ntys_brs brs in
       let psubst = cbv_match_arg_pattern_lift info env (ntys_ret @ ctx) (List.length ntys_ret) psubst pret (snd p) in
-      let psubst = Array.fold_left2 (fun psubst pat (n, ctx, br) -> cbv_match_arg_pattern_lift info env (apply_env_context env ctx) n psubst pat br) psubst pbrs brs in
+      let psubst = Array.fold_left2 (fun psubst pat (n, ctx, br) -> cbv_match_arg_pattern_lift info env ctx n psubst pat br) psubst pbrs brs in
       cbv_apply_rule info env ctx psubst e s
   | Declarations.PEProj proj :: e, PROJ (proj', r, s) ->
       if not @@ Environ.QProjection.Repr.equal info.env proj (Projection.repr proj') then raise PatternFailure;
@@ -889,7 +896,7 @@ and cbv_apply_rule info env ctx psubst es stk =
 and cbv_apply_rules info env u r stk =
   match r with
   | [] -> raise PatternFailure
-  | { lhs_pat = (pu, elims); nvars; rhs } :: rs ->
+  | { lhs_pat = (pu, elims); nvars; equalities; rhs } :: rs ->
     try
       let psubst = Partial_subst.make nvars in
       let psubst = match_instance pu u psubst in
@@ -897,6 +904,11 @@ and cbv_apply_rules info env u r stk =
       let subst, qsubst, usubst = Partial_subst.to_arrays psubst in
       let subst = Array.fold_right subs_cons subst env in
       let usubst = UVars.Instance.of_array (qsubst, usubst) in
+      let inst t = EConstr.of_constr (apply_env subst (Vars.subst_instance_constr usubst t)) in
+      let () =
+        if not (List.for_all (fun (a, b) -> Reductionops.is_conv info.conv_env info.sigma (inst a) (inst b)) equalities)
+        then raise PatternFailure
+      in
       let rhsu = Vars.subst_instance_constr usubst rhs in
       let rhs' = cbv_stack_term info TOP subst rhsu in
       rhs', stk
@@ -926,16 +938,18 @@ let rec apply_stack info t = function
     let aux = if info.strong then cbv_norm_term info else apply_env in
     let map_ctx (nas, c) =
       let open Context.Rel.Declaration in
-      let fold decl e = match decl with
-      | LocalAssum _ -> subs_lift e
-      | LocalDef (_, b, _) ->
-        let b = cbv_stack_term info TOP e b in
-        (* The let-binding persists, so we have to shift *)
-        subs_shft (1, subs_cons b e)
+      let fold decl (info, e) =
+        let info' = push_conv_rel info (map_constr (apply_env e) decl) in
+        match decl with
+        | LocalAssum _ -> info', subs_lift e
+        | LocalDef (_, b, _) ->
+          let b = cbv_stack_term info TOP e b in
+          (* The let-binding persists, so we have to shift *)
+          info', subs_shft (1, subs_cons b e)
       in
-      let env = List.fold_right fold nas env in
+      let info, env = List.fold_right fold nas (info, env) in
       let nas = Array.of_list (List.rev_map get_annot nas) in
-      (nas, aux env c)
+      (nas, if info.strong then cbv_norm_term info env c else apply_env env c)
     in
       apply_stack info
         (mkCase (ci, u, Array.map (aux env) pms, (map_ctx ty,r), map_invert (aux env) iv, t,
@@ -949,37 +963,48 @@ and cbv_norm_term info env t =
   (* reduction under binders *)
   cbv_norm_value info (cbv_stack_term info TOP env t)
 
+and push_conv_rel info d = { info with conv_env = Environ.push_rel d info.conv_env }
+
 (* reduction of a cbv_value to a constr *)
 and cbv_norm_value info = function
   | VAL (n,t) -> lift n t
   | STACK (0,v,stk) ->
       apply_stack info (cbv_norm_value info v) stk
   | STACK (n,v,stk) ->
+      let info = { info with conv_env = Environ.pop_rel_context n info.conv_env } in
       lift n (apply_stack info (cbv_norm_value info v) stk)
   | PROD(na,t,u,env) ->
-      mkProd (na,cbv_norm_term info env t,cbv_norm_term info (subs_lift env) u)
+      let t' = cbv_norm_term info env t in
+      mkProd (na,t',cbv_norm_term (push_conv_rel info (LocalAssum (na, t'))) (subs_lift env) u)
   | LETIN (na,b,t,c,env) ->
-      let aux = if info.strong then cbv_norm_term info else apply_env in
-      mkLetIn (na,cbv_norm_value info b,aux env t,aux (subs_lift env) c)
+      let aux info = if info.strong then cbv_norm_term info else apply_env in
+      let b = cbv_norm_value info b in
+      let t = aux info env t in
+      mkLetIn (na,b,t,aux (push_conv_rel info (LocalDef (na, b, t))) (subs_lift env) c)
   | LAMBDA (n,ctxt,b,env) ->
-      let nctxt =
-        List.map_i (fun i (x,ty) ->
-          (x,cbv_norm_term info (subs_liftn i env) ty)) 0 ctxt in
+      let (_, info), nctxt =
+        List.fold_left_map (fun (i, info) (x,ty) ->
+          let ty = cbv_norm_term info (subs_liftn i env) ty in
+          (i + 1, push_conv_rel info (LocalAssum (x, ty))), (x, ty)) (0, info) ctxt in
       let aux = if info.strong then cbv_norm_term info else apply_env in
       Term.compose_lam (List.rev nctxt) (aux (subs_liftn n env) b)
   | FIX ((lij,(names,lty,bds)),env,args) ->
-      let aux = if info.strong then cbv_norm_term info else apply_env in
+      let aux info = if info.strong then cbv_norm_term info else apply_env in
+      let lty = Array.map (aux info env) lty in
+      let info' = { info with conv_env = Environ.push_rec_types (names, lty, bds) info.conv_env } in
       mkApp
         (mkFix (lij,
                 (names,
-                 Array.map (aux env) lty,
-                 Array.map (aux (subs_liftn (Array.length lty) env)) bds)),
+                 lty,
+                 Array.map (aux info' (subs_liftn (Array.length lty) env)) bds)),
          Array.map_of_list (cbv_norm_value info) args)
   | COFIX ((j,(names,lty,bds)),env,args) ->
+      let lty = Array.map (cbv_norm_term info env) lty in
+      let info' = { info with conv_env = Environ.push_rec_types (names, lty, bds) info.conv_env } in
       mkApp
         (mkCoFix (j,
-                  (names,Array.map (cbv_norm_term info env) lty,
-                   Array.map (cbv_norm_term info
+                  (names,lty,
+                   Array.map (cbv_norm_term info'
                                 (subs_liftn (Array.length lty) env)) bds)),
          Array.map_of_list (cbv_norm_value info) args)
   | CONSTRUCT (c,args) ->
@@ -1000,4 +1025,4 @@ let cbv_norm infos constr =
 
 (* constant bodies are normalized at the first expansion *)
 let create_cbv_infos reds ~strong env sigma =
-  { tab = KeyTable.create 91; reds; env; sigma; strong }
+  { tab = KeyTable.create 91; reds; env; conv_env = env; sigma; strong }

@@ -17,6 +17,8 @@ type ('term, 'quality, 'univ) t =
 let make (m, n, p) =
   (WriteOnceArray.make m, WriteOnceArray.make n, WriteOnceArray.make p)
 
+let get_term (ts, _, _ : _ t) i = WriteOnceArray.get (i-1) ts
+
 let add_term i t tqus : ('t, 'q, 'u) t =
   on_pi1 (WriteOnceArray.add (i-1) t) tqus
 

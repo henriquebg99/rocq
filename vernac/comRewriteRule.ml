@@ -76,16 +76,15 @@ let rec is_rel_inst k = function
   | SList.Default _ -> false
   | SList.Cons (t, l) -> isRelN k t && is_rel_inst (succ k) l
 
-let update_invtbl ~loc env evd evk (curvar, tbl) =
-  curvar, (succ curvar, tbl |> Evar.Map.update evk @@ function
-  | None -> Some curvar
-  | Some k as c when k = curvar -> c
-  | Some k ->
+let update_invtbl ~loc env evd evk inst (curvar, tbl) =
+  match Evar.Map.find_opt evk tbl with
+  | None -> curvar, (succ curvar, Evar.Map.add evk curvar tbl)
+  | Some i ->
+    if not (SList.is_empty inst) then
       CErrors.user_err ?loc
-        Pp.(str "Variable "
-          ++ Termops.pr_existential_key env evd evk
-          ++ str" is bound multiple times in the pattern (holes number "
-          ++ int k ++ str" and " ++ int curvar ++ str")."))
+        Pp.(str "Variable " ++ Termops.pr_existential_key env evd evk
+          ++ str " is bound multiple times in the pattern, which is only supported outside of binders.");
+    i, (curvar, tbl)
 
 let update_invtblu1 ~loc evd lvlold lvl (curvaru, tbl) =
   succ curvaru, tbl |> Int.Map.update lvl @@ function
@@ -309,7 +308,7 @@ and safe_arg_pattern_of_constr ~loc env evd usubst depth (st, stateq, stateu as 
   | Evar (evk, inst) ->
     let EvarInfo evi = Evd.find evd evk in
     if Evd.is_rewrite_rule_evar evd evk then
-      let holei, st = update_invtbl ~loc env evd evk st in
+      let holei, st = update_invtbl ~loc env evd evk inst st in
       if not @@ is_rel_inst 1 inst then
         CErrors.user_err ?loc
           Pp.(str "In " ++ Printer.safe_pr_lconstr_env env evd (of_kind (Evar (evk, inst)))
@@ -383,64 +382,33 @@ let warn_rewrite_rules_break_SR =
     Pp.(fun reason ->
         str "This rewrite rule breaks subject reduction" ++ spc() ++ reason)
 
-let interp_rule ~collapse_sort_variables (udecl, lhs, rhs: Constrexpr.universe_decl_expr option * _ * _) =
-  let env = Global.env () in
-  let evd = Evd.from_env env in
-
-  (* 1. Read universe level binders, leaving out the constraints for now *)
-  (* Inlined the relevant part of Constrintern.interp_poly_decl *)
-  let evd, udecl =
-    let open CAst in let open UState in
-    match udecl with
-    | None -> evd, default_univ_decl
-    | Some udecl ->
-    let evd, qualities = List.fold_left_map (fun evd lid ->
-        Evd.new_quality_variable ?loc:lid.loc ~name:lid.v evd)
-        evd
-        udecl.univdecl_qualities
-    in
-    let evd, instance = List.fold_left_map (fun evd lid ->
-        Evd.new_univ_level_variable ?loc:lid.loc univ_rigid ~name:lid.v evd)
-        evd
-        udecl.univdecl_instance
-    in
-    let elim_cstrs =
-      udecl.univdecl_elim_constraints |> List.to_seq
-      |> Seq.map (Constrintern.interp_elim_constraint evd)
-      |> Sorts.ElimConstraints.of_seq
-    in
-    let univ_cstrs =
-      udecl.univdecl_univ_constraints |> List.to_seq
-      |> Seq.map (Constrintern.interp_univ_constraint evd)
-      |> Univ.UnivConstraints.of_seq
-    in
-    let decl = {
-      univdecl_qualities = qualities;
-      univdecl_extensible_qualities = udecl.univdecl_extensible_qualities;
-      univdecl_elim_constraints = elim_cstrs;
-      univdecl_instance = instance;
-      univdecl_extensible_instance = udecl.univdecl_extensible_instance;
-      univdecl_univ_constraints = univ_cstrs;
-      univdecl_extensible_constraints = udecl.univdecl_extensible_constraints;
-    } in
-    evd, decl
+(** Solve the side conditions of the form [?x = t], as a substitution of the pattern variables *)
+let solve_equalities evd eqs =
+  let rec subst solved c = match EConstr.kind evd c with
+    | Evar (evk, _) when Evar.Map.mem evk solved -> subst solved (Evar.Map.get evk solved)
+    | _ -> EConstr.map evd (subst solved) c
   in
-  let nvarqs = List.length udecl.univdecl_qualities in
-  let nvarus = List.length udecl.univdecl_instance in
+  let solve solved (a, b) =
+    let a = subst solved a and b = subst solved b in
+    let try_define x t = match EConstr.kind evd x with
+      | Evar (evk, _) ->
+        let Evd.EvarInfo evi = Evd.find evd evk in
+        if List.is_empty (Environ.named_context_of_val (Evd.evar_hyps evi))
+        && not (Evar.Set.mem evk (Evarutil.undefined_evars_of_term evd t))
+        then Some (Evar.Map.add evk t solved)
+        else None
+      | _ -> None
+    in
+    match try_define a b with
+    | Some solved -> solved
+    | None -> Option.default solved (try_define b a)
+  in
+  let solved = List.fold_left solve Evar.Map.empty eqs in
+  solved, subst solved
 
-
-  (* 2. Read left hand side, into a pattern *)
-  (* The udecl constraints must be implied by the lhs (and not the reverse) *)
-
-  let lhs_loc = lhs.CAst.loc in
-  let rhs_loc = rhs.CAst.loc in
-
-  let lhs = Constrintern.(intern_gen WithoutTypeConstraint env evd lhs) in
-  let poly = PolyFlags.make ~univ_poly:true ~cumulative:false ~collapse_sort_variables in
-  let flags = { Pretyping.no_classes_no_fail_inference_flags with
-    undeclared_evars_rr = true; expand_evars = false;
-    solve_unification_constraints = false; poly } in
-  let evd, lhs, typ = Pretyping.understand_tcc_ty ~flags env evd lhs in
+let make_rule ?lhs_loc ?rhs_loc ?missing_constraints ?(equalities=[]) ~poly env evd udecl lhs make_rhs =
+  let nvarqs = List.length udecl.UState.univdecl_qualities in
+  let nvarus = List.length udecl.UState.univdecl_instance in
   let evd = Evd.minimize_universes ~poly evd in
   let _qvars, uvars = EConstr.universes_of_constr evd lhs in
   let evd = Evd.restrict_ustate evd uvars in
@@ -482,23 +450,24 @@ let interp_rule ~collapse_sort_variables (udecl, lhs, rhs: Constrexpr.universe_d
   (* 3. Read right hand side *)
   (* The udecl constraints (or, if none, the lhs constraints) must imply those of the rhs *)
   let evd = Evd.set_ustate evd uctx in
-  let rhs = Constrintern.(intern_gen WithoutTypeConstraint env evd rhs) in
-  let flags = { Pretyping.no_classes_no_fail_inference_flags with poly } in
-  let evd', rhs =
-    try Pretyping.understand_tcc ~flags env evd ~expected_type:(OfType typ) rhs
-    with Pretype_errors.PretypeError (env', evd', e) ->
-      warn_rewrite_rules_break_SR ?loc:rhs_loc
-        Pp.(surround (str "the replacement term doesn't have the type of the pattern") ++ str "." ++ fnl () ++ Himsg.explain_pretype_error env' evd' e);
-      Pretyping.understand_tcc ~flags env evd rhs
-  in
+  let evd', rhs = make_rhs evd in
   let evd' = Evd.minimize_universes ~poly evd' in
-  let _qvars', uvars' = EConstr.universes_of_constr evd' rhs in
+  let uvars' = List.fold_left (fun acc t -> Univ.Level.Set.union acc (snd (EConstr.universes_of_constr evd' t)))
+      Univ.Level.Set.empty (rhs :: List.flatten (List.map (fun (a, b) -> [a; b]) equalities))
+  in
   let evd' = Evd.restrict_ustate evd' (Univ.Level.Set.union uvars uvars') in
-  let fail pp = warn_rewrite_rules_break_SR ?loc:rhs_loc Pp.(surround (str "universe inconsistency") ++ str"." ++ spc() ++ str "Missing constraints: " ++ pp) in
+  let fail = match missing_constraints with
+    | Some fail -> fail
+    | None -> fun pp ->
+      warn_rewrite_rules_break_SR ?loc:rhs_loc Pp.(surround (str "universe inconsistency") ++ str"." ++ spc() ++ str "Missing constraints: " ++ pp)
+  in
   let () = UState.check_uctx_impl ~fail (Evd.ustate evd) (Evd.ustate evd') in
   let evd = evd' in
 
   let originals =
+    (* The rule only has to hold when the side conditions do. Those that cannot be solved are
+       ignored, which makes the test stronger than needed. *)
+    let solved, subst_solved = solve_equalities evd equalities in
     let rec evar_subst evmap evd t =
       match EConstr.kind evd t with
       | Evar (evk, inst) -> begin
@@ -524,22 +493,22 @@ let interp_rule ~collapse_sort_variables (udecl, lhs, rhs: Constrexpr.universe_d
           | None -> Termops.evar_suggested_name env evd evk
           | Some id -> Libnames.basename id (* XXX: is this reasonable? *)) ("_" ^ string_of_int (incr cnt; !cnt))
         in
-        let ty = Evd.evar_concl evi in
+        let ty = subst_solved (Evd.evar_concl evi) in
         let ty = EConstr.it_mkNamedProd_or_LetIn evd ty evctx in
         let decl = Context.Named.Declaration.LocalAssum (Context.make_annot id (Evd.evar_relevance evi), ty) in
         Context.Named.add decl ctx,
         (EConstr.mkApp (EConstr.mkVar id, vars))
-      ) (Evd.undefined_map evd) Context.Named.empty
+      ) (Evar.Map.filter (fun evk _ -> not (Evar.Map.mem evk solved)) (Evd.undefined_map evd)) Context.Named.empty
     in
     let ctx = Context.Named.map_het
       (fun r -> EConstr.ERelevance.kind evd r)
       (fun t -> Vars.subst_univs_level_constr usubst (EConstr.to_constr evd (evar_subst esubst evd t)))
       ctx
     in
-    let lhs = evar_subst esubst evd lhs in
+    let lhs = evar_subst esubst evd (subst_solved lhs) in
     let lhs = EConstr.to_constr evd lhs in
     let lhs = Vars.subst_univs_level_constr usubst lhs in
-    let rhs = evar_subst esubst evd rhs in
+    let rhs = evar_subst esubst evd (subst_solved rhs) in
     let rhs = EConstr.to_constr evd rhs in
     let rhs = Vars.subst_univs_level_constr usubst rhs in
     (* The universes of the pattern variables which are not bound by the rule
@@ -552,7 +521,7 @@ let interp_rule ~collapse_sort_variables (udecl, lhs, rhs: Constrexpr.universe_d
     Context.Named.map glob ctx, glob lhs, glob rhs
   in
 
-  let rhs =
+  let subst_evars rhs =
     let rhs' = evar_subst invtbl evd 0 rhs in
     match EConstr.to_constr_opt evd rhs' with
     | Some rhs -> rhs
@@ -568,8 +537,6 @@ let interp_rule ~collapse_sort_variables (udecl, lhs, rhs: Constrexpr.universe_d
         v 0 (prlist_with_sep cut pr_unresolved_evar (Evar.Set.elements (Evarutil.undefined_evars_of_term evd rhs')))
       end)
   in
-
-  let rhs = Vars.subst_univs_level_constr usubst rhs in
 
   (* The variables of [usubst] are those declared by the rule, which the pattern binds, followed
      by the other ones of the pattern when the declaration is extensible. The pattern does not
@@ -613,13 +580,82 @@ let interp_rule ~collapse_sort_variables (udecl, lhs, rhs: Constrexpr.universe_d
               str " appears in the replacement but does not appear in the pattern.")
   in
 
-  let () =
-    let qs, us = Vars.sort_and_universes_of_constr rhs in
+  let finalize t =
+    let t = Vars.subst_univs_level_constr usubst (subst_evars t) in
+    let qs, us = Vars.sort_and_universes_of_constr t in
     Sorts.Quality.Set.iter test_qvar qs;
-    Univ.Level.Set.iter test_level us
+    Univ.Level.Set.iter test_level us;
+    t
   in
+  let rhs = finalize rhs in
+  let equalities = List.map (fun (a, b) -> finalize a, finalize b) equalities in
 
-  head_symbol, { nvars = (nvars' - 1, nvarqs', nvarus'); lhs_pat = head_umask, elims; rhs; test = originals; auctx }
+  head_symbol, { nvars = (nvars' - 1, nvarqs', nvarus'); lhs_pat = head_umask, elims; rhs; equalities; test = originals; auctx }
+
+let interp_rule ~collapse_sort_variables (udecl, lhs, rhs: Constrexpr.universe_decl_expr option * _ * _) =
+  let env = Global.env () in
+  let evd = Evd.from_env env in
+
+  (* 1. Read universe level binders, leaving out the constraints for now *)
+  (* Inlined the relevant part of Constrintern.interp_poly_decl *)
+  let evd, udecl =
+    let open CAst in let open UState in
+    match udecl with
+    | None -> evd, default_univ_decl
+    | Some udecl ->
+    let evd, qualities = List.fold_left_map (fun evd lid ->
+        Evd.new_quality_variable ?loc:lid.loc ~name:lid.v evd)
+        evd
+        udecl.univdecl_qualities
+    in
+    let evd, instance = List.fold_left_map (fun evd lid ->
+        Evd.new_univ_level_variable ?loc:lid.loc univ_rigid ~name:lid.v evd)
+        evd
+        udecl.univdecl_instance
+    in
+    let elim_cstrs =
+      udecl.univdecl_elim_constraints |> List.to_seq
+      |> Seq.map (Constrintern.interp_elim_constraint evd)
+      |> Sorts.ElimConstraints.of_seq
+    in
+    let univ_cstrs =
+      udecl.univdecl_univ_constraints |> List.to_seq
+      |> Seq.map (Constrintern.interp_univ_constraint evd)
+      |> Univ.UnivConstraints.of_seq
+    in
+    let decl = {
+      univdecl_qualities = qualities;
+      univdecl_extensible_qualities = udecl.univdecl_extensible_qualities;
+      univdecl_elim_constraints = elim_cstrs;
+      univdecl_instance = instance;
+      univdecl_extensible_instance = udecl.univdecl_extensible_instance;
+      univdecl_univ_constraints = univ_cstrs;
+      univdecl_extensible_constraints = udecl.univdecl_extensible_constraints;
+    } in
+    evd, decl
+  in
+  (* 2. Read left hand side, into a pattern *)
+  (* The udecl constraints must be implied by the lhs (and not the reverse) *)
+
+  let lhs_loc = lhs.CAst.loc in
+  let rhs_loc = rhs.CAst.loc in
+
+  let lhs = Constrintern.(intern_gen WithoutTypeConstraint env evd lhs) in
+  let poly = PolyFlags.make ~univ_poly:true ~cumulative:false ~collapse_sort_variables in
+  let flags = { Pretyping.no_classes_no_fail_inference_flags with
+    undeclared_evars_rr = true; expand_evars = false;
+    solve_unification_constraints = false; poly } in
+  let evd, lhs, typ = Pretyping.understand_tcc_ty ~flags env evd lhs in
+  let make_rhs evd =
+    let rhs = Constrintern.(intern_gen WithoutTypeConstraint env evd rhs) in
+    let flags = { Pretyping.no_classes_no_fail_inference_flags with poly } in
+    try Pretyping.understand_tcc ~flags env evd ~expected_type:(OfType typ) rhs
+      with Pretype_errors.PretypeError (env', evd', e) ->
+        warn_rewrite_rules_break_SR ?loc:rhs_loc
+          Pp.(surround (str "the replacement term doesn't have the type of the pattern") ++ str "." ++ fnl () ++ Himsg.explain_pretype_error env' evd' e);
+        Pretyping.understand_tcc ~flags env evd rhs
+  in
+  make_rule ?lhs_loc ?rhs_loc ~poly env evd udecl lhs make_rhs
 
 let do_rules ?(collapse_sort_variables = true) id rules =
   let env = Global.env () in

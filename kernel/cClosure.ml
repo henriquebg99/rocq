@@ -1591,6 +1591,9 @@ let esubst_of_context ctx args e =
   in
   aux 0 e args (List.rev ctx)
 
+let annots_of_context ctx nas =
+  Array.filter_with (List.rev_map (fun d -> not (Option.has_some d)) ctx) nas
+
 (* Iota-reduction: feed the arguments of the constructor to the branch *)
 let get_branch infos ci pms ((ind, c), u) args br e =
   let i = c - 1 in
@@ -2157,6 +2160,20 @@ let conv : (clos_infos -> clos_tab -> fconstr -> fconstr -> bool) ref
   = ref (fun _ _ _ _ -> (assert false : bool))
 let set_conv f = conv := f
 
+(** Conversion with all the reductions, even when called from a restricted reduction. Terms are
+    updated in place, and conversion may replace irrelevant ones by [FIrrelevant] and unfold anything:
+    in the other modes, it must work on copies of the terms. The binders crossed by the reduction
+    are not in the environment, only their relevances are known. *)
+let full_conv info tab t1 t2 =
+  let tab, t1, t2 = if info.i_cache.i_mode == Conversion then tab, t1, t2
+    else
+      let subs = subs_liftn (Range.length info.i_relevances) (subs_id 0) in
+      let copy t = mk_clos None (subs, UVars.Instance.empty) (term_of_fconstr t) in
+      { tab = Table.create (); recorded_steps = tab.recorded_steps; last_time = tab.last_time }, copy t1, copy t2
+  in
+  let info = {info with i_cache = { info.i_cache with i_mode = Conversion}; i_flags=all} in
+  !conv info tab t1 t2
+
 type ('a, 'b) reduction = {
   red_ret : clos_infos -> clos_tab -> pat_state:'b -> ?failed:bool -> (fconstr * stack) -> 'a;
   red_kni : clos_infos -> clos_tab -> pat_state:'b -> fconstr -> stack -> 'a;
@@ -2187,6 +2204,7 @@ struct
 
 type partial_subst = {
   subst: (int * fconstr, Sorts.Quality.t, Univ.Level.t) Partial_subst.t;
+  equalities: (constr * constr) list;
   rhs: constr;
 }
 
@@ -2213,12 +2231,14 @@ type state =
   | LocStart of {
       elims: pattern_elimination list status array;
       depth: int;
+      relevances: Sorts.relevance Range.t; (* including the [depth] crossed binders *)
       stack: stack;
       next: state_next;
     }
   | LocArg of {
       patterns: pattern_argument status array;
       depth: int;
+      relevances: Sorts.relevance Range.t;
       arg: fconstr;
       next: state;
     }
@@ -2228,6 +2248,7 @@ and state_next = (state, bool * fconstr * stack) next
 type resume_state = {
   states: subst_status array;
   depth: int;
+  relevances: Sorts.relevance Range.t;
   patterns: head_elimination status array;
   next: state;
 }
@@ -2280,35 +2301,53 @@ let extract_or_kill4 filter a status =
   in
   Array.split4 @@ Array.map2 step a status
 
+(* The matcher goes back and forth between the binders of the pattern: the relevances have to follow
+   the current location, as terms are reduced and converted on the way *)
+let enter_loc info (LocStart { relevances; _ } | LocArg { relevances; _ }) =
+  set_info_relevances info relevances
+
 let rec match_main : type a. (a, a depth) reduction -> _ -> _ -> pat_state:a depth -> _ -> _ -> a =
   fun red info tab ~pat_state states loc ->
   if Array.for_all (function Dead -> true | Live _ -> false) states then match_kill red info tab ~pat_state loc else
+  let info = enter_loc info loc in
   match [@ocaml.warning "-4"] loc with
-  | LocStart { elims; depth; stack; next = Return _ as next } ->
-    begin match Array.find2_map (fun state elim -> match state, elim with Live s, Check [] -> Some s | _ -> None) states elims with
-    | Some { subst; rhs } ->
-        let subst, qsubst, usubst = Partial_subst.to_arrays subst in
-        let subst = Array.fold_right (fun (n, v) s -> subs_cons (HigherOrder (n, v)) s) subst (subs_id 0) in
-        let usubst = UVars.Instance.of_array (qsubst, usubst) in
-        let m' = mk_clos None (subst, usubst) rhs in
+  | LocStart { elims; depth; stack; next = Return _ as next; _ } ->
+    let result = ref None in
+    (* The first complete match whose side conditions hold is selected, those whose side conditions
+       do not hold are killed *)
+    let states = Array.map2 (fun state elim -> match !result, state, elim with
+        | None, Live { subst; equalities; rhs }, Check [] ->
+          let subst, qsubst, usubst = Partial_subst.to_arrays subst in
+          let subst = Array.fold_right (fun (n, v) s -> subs_cons (HigherOrder (n, v)) s) subst (subs_id 0) in
+          let usubst = UVars.Instance.of_array (qsubst, usubst) in
+          let clos t = mk_clos None (subst, usubst) t in
+          if List.for_all (fun (a, b) -> full_conv info tab (clos a) (clos b)) equalities then
+            let () = result := Some (clos rhs) in
+            state
+          else Dead
+        | _ -> state)
+        states elims
+    in
+    begin match !result with
+    | Some m' ->
         begin match pat_state with
         | Nil Yes -> Some (m', stack)
         | _ -> red.red_kni info tab ~pat_state m' stack
         end
     | None -> match_elim red info tab ~pat_state next depth states elims stack
     end
-  | LocArg { patterns; depth; arg; next } ->
+  | LocArg { patterns; depth; arg; next; _ } ->
       match_arg red info tab ~pat_state next depth states patterns arg
-  | LocStart { elims; depth; stack; next } ->
+  | LocStart { elims; depth; stack; next; _ } ->
       match_elim red info tab ~pat_state next depth states elims stack
 
 and match_kill : 'a. ('a, 'a depth) reduction -> _ -> _ -> pat_state:'a depth -> _ -> 'a =
   fun red info tab ~pat_state -> function
   | LocArg { next; _ } -> match_kill red info tab ~pat_state next
-  | LocStart { next; _ } ->
+  | LocStart { next; _ } as loc ->
       match next with
       | Continue next -> match_kill red info tab ~pat_state next
-      | Return k -> try_unfoldfix red info tab ~pat_state k
+      | Return k -> let info = enter_loc info loc in try_unfoldfix red info tab ~pat_state k
 
 and match_endstack red info tab ~pat_state states next =
   match next with
@@ -2329,6 +2368,7 @@ and try_unfoldfix red info tab ~pat_state (b, m, stk) =
 
 and match_elim : 'a. ('a, 'a depth) reduction -> _ -> _ -> pat_state:'a depth -> _ -> _ -> _ -> _ -> _ -> 'a =
   fun red info tab ~pat_state next depth states elims stk ->
+  let relevances = info_relevances info in
   match stk with
   | Zapp args :: s ->
       let pargselims, states = extract_or_kill2 (function [@ocaml.warning "-4"] PEApp pargs :: es, subst -> Some ((pargs, es), subst) | _ -> None) elims states in
@@ -2344,8 +2384,8 @@ and match_elim : 'a. ('a, 'a depth) reduction -> _ -> _ -> pat_state:'a depth ->
       in
       let args, rest = Array.chop np args in
       let stack = if Array.length rest > 0 then Zapp rest :: s else s in
-      let loc = LocStart { elims; depth; stack; next } in
-      let loc = Array.fold_right2 (fun patterns arg next -> LocArg { patterns; depth; arg; next }) (Array.transpose (Array.map (Status.split_array np) pargs)) args loc in
+      let loc = LocStart { elims; depth; relevances; stack; next } in
+      let loc = Array.fold_right2 (fun patterns arg next -> LocArg { patterns; depth; relevances; arg; next }) (Array.transpose (Array.map (Status.split_array np) pargs)) args loc in
       match_main red info tab ~pat_state states loc
   | ZcaseT (ci, u, pms, ((pctx, p), _), brs, e) :: s ->
       let ctx = cctx ci and ci = cval ci in
@@ -2359,32 +2399,34 @@ and match_elim : 'a. ('a, 'a depth) reduction -> _ -> _ -> pat_state:'a depth ->
       let mib = Environ.lookup_mind (fst ci.ci_ind) info.i_cache.i_env in
       let mip = mib.mind_packets.(snd ci.ci_ind) in
       let ind_subst = inductive_subst mib u (Array.map (mk_clos ctx e) pms) in
-      let loc = LocStart { elims; depth; stack=s; next } in
+      let loc = LocStart { elims; depth; relevances; stack=s; next } in
       let loc = Array.fold_right_i (fun i patterns next ->
         let brctx, br = brs.(i) in
-        let brdepth, br_e =
+        let brnas, (brdepth, br_e) =
           if Int.equal mip.mind_consnrealdecls.(i) mip.mind_consnrealargs.(i) then
             let brdepth = Array.length brctx in
-            brdepth, usubs_liftn brdepth e
+            brctx, (brdepth, usubs_liftn brdepth e)
           else
             let ctx, _ = List.chop mip.mind_consnrealdecls.(i) (fst mip.mind_nf_lc.(i)) in
             let ctx = List.map Context.Rel.Declaration.get_value ctx in
-            esubst_of_context ctx ind_subst e
+            annots_of_context ctx brctx, esubst_of_context ctx ind_subst e
         in
-        LocArg { patterns; depth = brdepth+depth; arg = mk_clos ctx br_e br; next })
+        let relevances = info_relevances (push_relevances info (Array.map (usubst_binder e) brnas)) in
+        LocArg { patterns; depth = brdepth+depth; relevances; arg = mk_clos ctx br_e br; next })
         (Array.transpose (Array.map (Status.split_array (Array.length brs)) pbrss)) loc in
-      let pdepth, pred_e =
+      let pnas, (pdepth, pred_e) =
         if Int.equal mip.mind_nrealargs mip.mind_nrealdecls then
           let pdepth = Array.length pctx in
-          pdepth, usubs_liftn pdepth e
+          pctx, (pdepth, usubs_liftn pdepth e)
         else
           let ctx, _ = List.chop mip.mind_nrealdecls mip.mind_arity_ctxt in
           let open Context.Rel.Declaration in
           (* Add the inductive binder *)
           let ctx = None :: List.map get_value ctx in
-          esubst_of_context ctx ind_subst e
+          annots_of_context ctx pctx, esubst_of_context ctx ind_subst e
       in
-      let loc = LocArg { patterns = prets; depth = pdepth + depth; arg = mk_clos ctx pred_e p; next = loc } in
+      let prelevances = info_relevances (push_relevances info (Array.map (usubst_binder e) pnas)) in
+      let loc = LocArg { patterns = prets; depth = pdepth + depth; relevances = prelevances; arg = mk_clos ctx pred_e p; next = loc } in
       match_main red info tab ~pat_state states loc
   | Zproj (proj', _) :: s ->
       let proj' = cval proj' in
@@ -2394,7 +2436,7 @@ and match_elim : 'a. ('a, 'a depth) reduction -> _ -> _ -> pat_state:'a depth ->
         Some (es, subst)
       | _ -> None) elims states
       in
-      let loc = LocStart { elims; depth; stack=s; next } in
+      let loc = LocStart { elims; depth; relevances; stack=s; next } in
       match_main red info tab ~pat_state states loc
   | Zfix _ :: _ | Zprimitive _ :: _ ->
       let states = extract_or_kill (fun _ -> None) elims states in
@@ -2411,17 +2453,25 @@ and match_arg : 'a. ('a, 'a depth) reduction -> _ -> _ -> pat_state:'a depth -> 
   let patterns, states = Array.split @@ Array.map2
     (function Dead -> fun _ -> Ignore, Dead | (Live ({ subst; _ } as psubst) as state) -> function
       | Ignore -> Ignore, state
-      | Check EHole i -> Ignore, Live { psubst with subst = Partial_subst.add_term i t' subst }
+      | Check EHole i ->
+        begin match Partial_subst.get_term subst i with
+        | None -> Ignore, Live { psubst with subst = Partial_subst.add_term i t' subst }
+        | Some (depth0, t0) ->
+          (* only closed holes may be repeated, see ComRewriteRule *)
+          let () = assert (Int.equal depth0 0 && Int.equal depth 0) in
+          Ignore, if full_conv info tab t0 t then state else Dead
+        end
       | Check EHoleIgnored -> Ignore, state
       | Check ERigid p -> match_deeper := true; Check p, state
     ) states patterns in
   if !match_deeper then
-    let pat_state = Cons ({ states; depth; patterns; next }, pat_state) in
+    let pat_state = Cons ({ states; depth; relevances = info_relevances info; patterns; next }, pat_state) in
     red.red_kni info tab ~pat_state t []
   else
     match_main red info tab ~pat_state states next
 
 and match_head red info tab ~pat_state next depth states patterns t stack =
+  let relevances = info_relevances info in
   match [@ocaml.warning "-4"] fterm t with
   | FInd (ind', u) ->
     let elims, states = extract_or_kill2 (function [@ocaml.warning "-4"]
@@ -2431,7 +2481,7 @@ and match_head red info tab ~pat_state next depth states patterns t stack =
       Option.map (fun subst -> elims, { psubst with subst }) subst
     | _ -> None) patterns states
     in
-    let loc = LocStart { elims; depth; stack; next=Continue next } in
+    let loc = LocStart { elims; depth; relevances; stack; next=Continue next } in
     match_main red info tab ~pat_state states loc
   | FConstruct ((constr', u), args) ->
     let elims, states = extract_or_kill2 (function [@ocaml.warning "-4"]
@@ -2441,7 +2491,7 @@ and match_head red info tab ~pat_state next depth states patterns t stack =
       Option.map (fun subst -> elims, { psubst with subst }) subst
     | _ -> None) patterns states
     in
-    let loc = LocStart { elims; depth; stack=append_stack args stack; next=Continue next } in
+    let loc = LocStart { elims; depth; relevances; stack=append_stack args stack; next=Continue next } in
     match_main red info tab ~pat_state states loc
   | FAtom t' -> begin match [@ocaml.warning "-4"] kind t' with
     | Sort s ->
@@ -2451,11 +2501,11 @@ and match_head red info tab ~pat_state next depth states patterns t stack =
         Option.map (fun subst -> elims, { psubst with subst }) subst
       | _ -> None) patterns states
       in
-      let loc = LocStart { elims; depth; stack; next=Continue next } in
+      let loc = LocStart { elims; depth; relevances; stack; next=Continue next } in
       match_main red info tab ~pat_state states loc
     | Meta _ ->
       let elims, states = extract_or_kill2 (fun _ -> None) patterns states in
-      let loc = LocStart { elims; depth; stack; next=Continue next } in
+      let loc = LocStart { elims; depth; relevances; stack; next=Continue next } in
       match_main red info tab ~pat_state states loc
     | _ -> assert false
     end
@@ -2467,7 +2517,7 @@ and match_head red info tab ~pat_state next depth states patterns t stack =
       Option.map (fun subst -> elims, { psubst with subst }) subst
     | _ -> None) patterns states
     in
-    let loc = LocStart { elims; depth; stack; next=Continue next } in
+    let loc = LocStart { elims; depth; relevances; stack; next=Continue next } in
     match_main red info tab ~pat_state states loc
   | FRel n ->
     let elims, states = extract_or_kill2 (function [@ocaml.warning "-4"]
@@ -2476,7 +2526,7 @@ and match_head red info tab ~pat_state next depth states patterns t stack =
       Some (elims, psubst)
     | _ -> None) patterns states
     in
-    let loc = LocStart { elims; depth; stack; next=Continue next } in
+    let loc = LocStart { elims; depth; relevances; stack; next=Continue next } in
     match_main red info tab ~pat_state states loc
   | FInt i' ->
     let elims, states = extract_or_kill2 (function [@ocaml.warning "-4"]
@@ -2485,7 +2535,7 @@ and match_head red info tab ~pat_state next depth states patterns t stack =
       Some (elims, psubst)
     | _ -> None) patterns states
     in
-    let loc = LocStart { elims; depth; stack; next=Continue next } in
+    let loc = LocStart { elims; depth; relevances; stack; next=Continue next } in
     match_main red info tab ~pat_state states loc
   | FFloat f' ->
     let elims, states = extract_or_kill2 (function [@ocaml.warning "-4"]
@@ -2494,7 +2544,7 @@ and match_head red info tab ~pat_state next depth states patterns t stack =
       Some (elims, psubst)
     | _ -> None) patterns states
     in
-    let loc = LocStart { elims; depth; stack; next=Continue next } in
+    let loc = LocStart { elims; depth; relevances; stack; next=Continue next } in
     match_main red info tab ~pat_state states loc
   | FString s' ->
     let elims, states = extract_or_kill2 (function [@ocaml.warning "-4"]
@@ -2503,9 +2553,9 @@ and match_head red info tab ~pat_state next depth states patterns t stack =
       Some (elims, psubst)
     | _ -> None) patterns states
     in
-    let loc = LocStart { elims; depth; stack; next=Continue next } in
+    let loc = LocStart { elims; depth; relevances; stack; next=Continue next } in
     match_main red info tab ~pat_state states loc
-  | FProd (_, ty, body, e) ->
+  | FProd (na, ty, body, e) ->
     let tysbodyelims, states = extract_or_kill2 (function [@ocaml.warning "-4"] (PHProd (ptys, pbod), es), psubst -> Some ((ptys, pbod, es), psubst) | _ -> None) patterns states in
     let pty, pbody, elims, states = extract_or_kill4 (fun ((ptys, pbod, elims), psubst) ->
         match Array.length ptys with
@@ -2516,9 +2566,9 @@ and match_head red info tab ~pat_state next depth states patterns t stack =
           Some (ptys.(0), ERigid (PHProd (rem, pbod), []), elims, psubst)
       ) tysbodyelims states
     in
-    let loc = LocStart { elims; depth; stack; next=Continue next } in
-    let loc = LocArg { patterns = pbody; depth = 1 + depth; arg = mk_clos None (usubs_lift e) body; next = loc } in
-    let loc = LocArg { patterns = pty; depth; arg = ty; next = loc } in
+    let loc = LocStart { elims; depth; relevances; stack; next=Continue next } in
+    let loc = LocArg { patterns = pbody; depth = 1 + depth; relevances = info_relevances (push_relevance info na); arg = mk_clos None (usubs_lift e) body; next = loc } in
+    let loc = LocArg { patterns = pty; depth; relevances; arg = ty; next = loc } in
     match_main red info tab ~pat_state states loc
   | FLambda (na, ntys, body, e) ->
     let tysbodyelims, states = extract_or_kill2 (function [@ocaml.warning "-4"] (PHLambda (ptys, pbod), es), psubst when Array.length ptys <= na -> Some ((ptys, pbod, es), psubst) | _ -> None) patterns states in
@@ -2534,10 +2584,11 @@ and match_head red info tab ~pat_state next depth states patterns t stack =
     let ntys, tys' = List.chop na ntys in
     let body = Term.compose_lam (List.rev tys') body in
     let tys = Array.of_list ntys in
-    let tys = Array.mapi (fun n (_, t) -> n, mk_clos None (usubs_liftn n e) t) tys in
-    let loc = LocStart { elims; depth; stack; next=Continue next } in
-    let loc = LocArg { patterns = pbody; depth = Array.length tys + depth; arg = mk_clos None (usubs_liftn na e) body; next = loc } in
-    let loc = Array.fold_right2 (fun patterns (ldepth, arg) next -> LocArg { patterns; depth = ldepth + depth; arg; next }) (Array.transpose (Array.map (Status.split_array na) ptys)) tys loc
+    let info_body, tys = Array.fold_left_map_i (fun n info (x, t) ->
+        push_relevance info (usubst_binder e x), (n, info_relevances info, mk_clos None (usubs_liftn n e) t)) info tys in
+    let loc = LocStart { elims; depth; relevances; stack; next=Continue next } in
+    let loc = LocArg { patterns = pbody; depth = Array.length tys + depth; relevances = info_relevances info_body; arg = mk_clos None (usubs_liftn na e) body; next = loc } in
+    let loc = Array.fold_right2 (fun patterns (ldepth, relevances, arg) next -> LocArg { patterns; depth = ldepth + depth; relevances; arg; next }) (Array.transpose (Array.map (Status.split_array na) ptys)) tys loc
     in
     match_main red info tab ~pat_state states loc
 
@@ -2558,17 +2609,18 @@ let match_symbol red info tab ~pat_state fl (u, b, r) stk =
       let subst = Partial_subst.make r.nvars in
       let subst = UVars.Instance.pattern_match pu u subst in
       match subst with
-      | Some subst -> Live { subst; rhs = r.Declarations.rhs }, Check es
+      | Some subst -> Live { subst; equalities = r.Declarations.equalities; rhs = r.Declarations.rhs }, Check es
       | None -> Dead, Ignore
     ) (Array.of_list r)
   in
   let m = mkf None Red @@ FFlex fl in
   (* Stack purification is needed before entering the matcher machinery *)
   let _, stack = strip_update_shift (m, stk) in
-  let loc = LocStart { elims; depth=0; stack; next = Return (unfold_fix, m, stack) } in
+  let loc = LocStart { elims; depth=0; relevances = info_relevances info; stack; next = Return (unfold_fix, m, stack) } in
   match_main red info tab ~pat_state states loc
 
-let match_head red info tab ~pat_state { states; depth; patterns; next } m stk =
+let match_head red info tab ~pat_state { states; depth; relevances; patterns; next } m stk =
+  let info = set_info_relevances info relevances in
   match_head red info tab ~pat_state next depth states patterns m stk
 
 end

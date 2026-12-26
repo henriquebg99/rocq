@@ -13,6 +13,9 @@ type ('term, 'quality, 'univ) t
 
 val make : int * int * int -> ('term, 'quality, 'univ) t
 
+(** The value already bound to a variable, if any: patterns may be non-linear. *)
+val get_term : ('t, 'q, 'u) t -> int -> 't option
+
 val add_term : int -> 't -> ('t, 'q, 'u) t -> ('t, 'q, 'u) t
 val maybe_add_term : int option -> 't -> ('t, 'q, 'u) t -> ('t, 'q, 'u) t
 

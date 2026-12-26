@@ -136,6 +136,20 @@ this explicit substitution is inferred automatically (like for existential varia
       Rewrite Rule id_rew :=
         id (forall (x : ?A), ?P) ?f => fun (x : ?A) => id ?P (?f x).
 
+Non-linear patterns
+-------------------
+
+A pattern variable may occur several times in a pattern.
+The rule then applies only if the corresponding subterms are convertible,
+which is tested with all reductions, whichever reduction machine is used.
+This is only supported for occurrences which are not under binders.
+
+   .. rocqtop:: all warn
+
+      Symbol eqb : forall (A : Type), A -> A -> bool.
+      Rewrite Rule eqb_refl := eqb _ ?x ?x => true.
+      Eval cbn in fun n => eqb nat (0 + n) n.
+
 Universe polymorphic rules
 --------------------------
 

@@ -294,9 +294,6 @@ let eta_expand_constructor env ((ind,ctor),u as pctor) =
   let c = Term.it_mkLambda_or_LetIn c ctx in
   inject c
 
-let annots_of_context ctx nas =
-  Array.filter_with (List.rev_map (fun d -> not (Option.has_some d)) ctx) nas
-
 let irr_flex infos = function
   | ConstKey (con,u) -> is_irrelevant infos @@ UVars.subst_instance_relevance u @@ Environ.constant_relevance con (info_env infos)
   | VarKey x -> is_irrelevant infos @@ Context.Named.Declaration.get_relevance (Environ.lookup_named x (info_env infos))

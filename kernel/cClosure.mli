@@ -244,6 +244,10 @@ val eta_expand_ind_stack : env -> pinductive -> fconstr array ->
 
 val esubst_of_context : constr option list -> usubs -> usubs -> int * usubs
 
+(** Annotations of the binders of a context which are not let-ins, i.e. of those counted by
+    {!esubst_of_context} *)
+val annots_of_context : constr option list -> 'a array -> 'a array
+
 (** Conversion auxiliary functions to do step by step normalisation *)
 
 (** Like [unfold_reference], but handles primitives: if there are not

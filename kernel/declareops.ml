@@ -426,21 +426,26 @@ let subst_machine_pattern subst p =
   on_pat p
 
 let subst_rewrite_rules subst ({ rewrules_rules } as rules) =
-  let body' = List.Smart.map (fun (cst, ({ lhs_pat = (u, e); rhs; test; _ } as rule) as orig) ->
+  let body' = List.Smart.map (fun (cst, ({ lhs_pat = (u, e); rhs; equalities; test; _ } as rule) as orig) ->
       let lhs_pat' = subst_machine_pattern subst (PHSymbol (cst, u), e) in
       let cst', u', e' = match lhs_pat' with
       | PHSymbol (cst', u'), e' -> cst', u', e'
       | _ -> assert false
       in
       let rhs' = subst_mps subst rhs in
+      let equalities' = List.Smart.map (fun (a, b as eq) ->
+          let a' = subst_mps subst a and b' = subst_mps subst b in
+          if a == a' && b == b' then eq else a', b')
+          equalities
+      in
       let ctx, test_lhs, test_rhs = test in
       let ctx' = subst_named_context subst ctx in
       let test_lhs' = subst_mps subst test_lhs in
       let test_rhs' = subst_mps subst test_rhs in
-      if cst == cst' && u == u' && e == e' && rhs == rhs'
+      if cst == cst' && u == u' && e == e' && rhs == rhs' && equalities == equalities'
         && ctx == ctx' && test_lhs == test_lhs' && test_rhs == test_rhs'
       then orig
-    else cst', { rule with lhs_pat = (u', e'); rhs = rhs'; test = (ctx', test_lhs', test_rhs') })
+    else cst', { rule with lhs_pat = (u', e'); rhs = rhs'; equalities = equalities'; test = (ctx', test_lhs', test_rhs') })
       rewrules_rules
   in
   if rewrules_rules == body' then rules else

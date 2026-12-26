@@ -363,6 +363,9 @@ type machine_rewrite_rule = {
   auctx : UVars.AbstractContext.t;
   lhs_pat : (int option, int option) instance_mask * pattern_elimination list;
   rhs : constr;
+  equalities : (constr * constr) list;
+  (** Side conditions, in the same context as [rhs]: once the pattern matches, the rule only applies if
+      the two members of each pair are convertible. *)
   test: named_context * constr * constr;
 }
 

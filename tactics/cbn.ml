@@ -846,7 +846,10 @@ let rec match_arg_pattern whrec env sigma ctx psubst p t =
   | EHole i ->
       let t = CbnClos.force t in
       let t' = EConstr.it_mkLambda_or_LetIn t ctx in
-      Partial_subst.add_term i t' psubst
+      begin match Partial_subst.get_term psubst i with
+      | None -> Partial_subst.add_term i t' psubst
+      | Some t0 -> if Reductionops.is_conv env sigma t0 t' then psubst else raise PatternFailure
+      end
   | EHoleIgnored -> psubst
   | ERigid (ph, es) ->
       let t, stk = whrec ctx (t, Stack.empty) in
@@ -936,15 +939,20 @@ let rec apply_rules whrec env sigma u r stk =
   let open Declarations in
   match r with
   | [] -> raise PatternFailure
-  | { lhs_pat = (pu, elims); nvars; rhs } :: rs ->
+  | { lhs_pat = (pu, elims); nvars; equalities; rhs } :: rs ->
     try
       let psubst = Partial_subst.make nvars in
       let psubst = match_einstance sigma pu u psubst in
       let psubst, stk = apply_rule whrec env sigma [] psubst elims stk in
       let subst, qsubst, usubst = Partial_subst.to_arrays psubst in
-      let usubst = UVars.Instance.of_array (qsubst, usubst) in
-      let rhsu = subst_instance_constr (EConstr.EInstance.make usubst) (EConstr.of_constr rhs) in
-      let rhs' = substl (Array.to_list subst) rhsu in
+      let subst = Array.to_list subst in
+      let usubst = EConstr.EInstance.make (UVars.Instance.of_array (qsubst, usubst)) in
+      let inst t = substl subst (subst_instance_constr usubst (EConstr.of_constr t)) in
+      let () =
+        if not (List.for_all (fun (a, b) -> Reductionops.is_conv env sigma (inst a) (inst b)) equalities)
+        then raise PatternFailure
+      in
+      let rhs' = inst rhs in
       (CbnClos.inject rhs', stk)
     with PatternFailure -> apply_rules whrec env sigma u rs stk
 
