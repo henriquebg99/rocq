@@ -571,16 +571,24 @@ let interp_rule ~collapse_sort_variables (udecl, lhs, rhs: Constrexpr.universe_d
 
   let rhs = Vars.subst_univs_level_constr usubst rhs in
 
+  (* The variables of [usubst] are those declared by the rule, which the pattern binds, followed
+     by the other ones of the pattern when the declaration is extensible. The pattern does not
+     bind the latter, so they cannot appear in the replacement. *)
+  let qinst, uinst = UVars.Instance.to_array (UVars.UContext.instance uctx') in
+  let error_not_declared kind pp =
+    CErrors.user_err ?loc:rhs_loc
+      Pp.(str kind ++ spc () ++ pp ++ strbrk " appears in the replacement but is not declared by the rule.")
+  in
+
   let test_qvar (q:Sorts.Quality.t) =
     match q with
     | QGlobal _ -> ()
     | QConstant _ -> assert false
     | QVar q ->
     match Sorts.QVar.var_index q with
-    | Some -1 ->
-        CErrors.user_err ?loc:rhs_loc
-          Pp.(str "Sort variable " ++ Termops.pr_evd_qvar evd q ++ str " appears in the replacement but does not appear in the pattern.")
-    | Some n when n < 0 || n > nvarqs' -> CErrors.anomaly Pp.(str "Unknown sort variable in rewrite rule.")
+    | Some n when n < 0 || n >= Array.length qinst -> CErrors.anomaly Pp.(str "Unknown sort variable in rewrite rule.")
+    | Some n when n >= nvarqs' ->
+        error_not_declared "Sort variable" (Sorts.Quality.pr (Evd.quality_printer evd) qinst.(n))
     | Some _ -> ()
     | None ->
         if not @@ Sorts.QVar.Set.mem q (evd |> Evd.sort_context_set |> fst |> fst) then
@@ -590,10 +598,9 @@ let interp_rule ~collapse_sort_variables (udecl, lhs, rhs: Constrexpr.universe_d
 
   let test_level ?(alg_ok=false) lvl =
     match Univ.Level.var_index lvl with
-    | Some -1 ->
-        CErrors.user_err ?loc:rhs_loc
-          Pp.(str "Universe level variable " ++ Termops.pr_evd_level evd lvl ++ str " appears in the replacement but does not appear in the pattern.")
-    | Some n when n < 0 || n > nvarus' -> CErrors.anomaly Pp.(str "Unknown universe level variable in rewrite rule")
+    | Some n when n < 0 || n >= Array.length uinst -> CErrors.anomaly Pp.(str "Unknown universe level variable in rewrite rule.")
+    | Some n when n >= nvarus' ->
+        error_not_declared "Universe level variable" (Termops.pr_evd_level evd uinst.(n))
     | Some _ -> ()
     | None ->
       match UGraph.check_declared_universes (Environ.universes env) (Univ.Level.Set.singleton lvl) with
