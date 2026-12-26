@@ -207,6 +207,22 @@ let check_rhs env holes_profile rhs =
   in
   check 0 rhs
 
+(* The pattern binds the variables 0..nvarqs-1 and 0..nvarus-1, the other sorts and levels must be
+   global. *)
+let check_rhs_universes env (_, nvarqs, nvarus) rhs =
+  let is_bound nvars = function Some n -> 0 <= n && n < nvars | None -> false in
+  let qs, us = Vars.sort_and_universes_of_constr rhs in
+  let undeclared_quality q = match q with
+    | Sorts.Quality.QVar v when is_bound nvarqs (Sorts.QVar.var_index v) -> false
+    | _ -> not (QGraph.is_declared q (Environ.qualities env))
+  in
+  let qs = Sorts.Quality.Set.filter undeclared_quality qs in
+  if not (Sorts.Quality.Set.is_empty qs) then Type_errors.error_undeclared_qualities env qs;
+  let us = Univ.Level.Set.filter (fun u -> not (is_bound nvarus (Univ.Level.var_index u))) us in
+  match UGraph.check_declared_universes (Environ.universes env) us with
+  | Ok () -> ()
+  | Error us -> Type_errors.error_undeclared_universes env us
+
 let check_rewrite_rule env lab i (symb, rule) =
   Flags.if_verbose Feedback.msg_notice (str "  checking rule:" ++ Id.print lab ++ str"#" ++ Pp.int i);
   let { nvars; lhs_pat; rhs } = rule in
@@ -219,8 +235,8 @@ let check_rewrite_rule env lab i (symb, rule) =
   let lincheck = check_instance_mask env symb_cb.const_universes (fst lhs_pat) lincheck in
   let lincheck = get_holes_profiles env 0 0 lincheck (snd lhs_pat) in
   let holes_profile, _, _ = Partial_subst.to_arrays lincheck in
-  let () = check_rhs env holes_profile rhs in
-  ()
+  check_rhs env holes_profile rhs;
+  check_rhs_universes env nvars rhs
 
 let check_rewrite_rules_body env lab rrb =
   List.iteri (check_rewrite_rule env lab) rrb.rewrules_rules

@@ -1,5 +1,6 @@
 (* Forge the .vo files of misc/rocqchk_delta_alias.sh,
-   misc/rocqchk_forged_aliases.sh and misc/rocqchk_copied_body.sh.
+   misc/rocqchk_forged_aliases.sh, misc/rocqchk_copied_body.sh and
+   misc/rocqchk_rewrule_univs.sh.
    Deliberately independent of Rocq's OCaml libraries: this is an untrusted
    file producer, not another path through the kernel API.
 
@@ -14,6 +15,8 @@
        to OUT.vo.
      ocaml forge.ml copy-body LIB.vo OUT.vo MODULE FROM INTO
        Give MODULE.INTO the const_body of MODULE.FROM.
+     ocaml forge.ml copy-rhs LIB.vo OUT.vo FROM INTO
+       Give the rewrite rule INTO the replacement of the rule FROM.
      ocaml forge.ml client CLIENT.vo LIB.vo LIB_DIRPATH OUT.vo
        Record LIB.vo's library-segment digest for dependency LIB_DIRPATH. *)
 
@@ -43,11 +46,15 @@ module Layout = struct
   (* Declarations.structure_field_body *)
   let sfb_const_tag = 0
   let sfb_mind_tag = 1
+  let sfb_rules_tag = 2
 
   (* Declarations.pconstant_body *)
   let const_aliasing = 2
   let const_body = 3
   let const_type = 4
+
+  (* Declarations.machine_rewrite_rule *)
+  let rule_rhs = 3
 
   (* Declarations.mutual_inductive_body *)
   let mind_aliasing = 0
@@ -304,6 +311,18 @@ let copy_body m from into root =
   let body = field (get from (struc (get m root))) Layout.const_body in
   on m (on_struc (on into (upd Layout.const_body (fun _ -> body)))) root
 
+(* The rules of a block are a list of pairs (symbol, rule); [on] already
+   goes through the constructor SFBrules. *)
+let copy_rhs from into root =
+  let check name =
+    if Obj.tag (find_sfb name root) <> Layout.sfb_rules_tag then
+      failwith (name ^ " is not a rewrite rule")
+  in
+  check from; check into;
+  let first_rule rrb = field (field (field rrb 0) 0) 1 in
+  let rhs = field (first_rule (get from root)) Layout.rule_rhs in
+  on into (upd 0 (upd 0 (upd 1 (upd Layout.rule_rhs (fun _ -> rhs))))) root
+
 let set_digest dp digest deps =
   let set dep =
     if String.equal (String.concat "." (List.rev (strings (field dep 0)))) dp then
@@ -348,6 +367,8 @@ let () =
     rewrite src dst (edit_library (forge_target Layout.mind_aliasing "I"))
   | [ "copy-body"; src; dst; m; from; into ] ->
     rewrite src dst (edit_library (copy_body m from into))
+  | [ "copy-rhs"; src; dst; from; into ] ->
+    rewrite src dst (edit_library (copy_rhs from into))
   | [ "client"; src; lib; dp; dst ] ->
     let library, _ = find_segment "library" (snd (read_vo lib)) in
     rewrite src dst
