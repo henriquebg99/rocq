@@ -49,3 +49,4 @@ will have to check their output.
    ../../addendum/universe-polymorphism
    ../../addendum/sprop
    ../../addendum/rewrite-rules
+   ../../addendum/observational-equality

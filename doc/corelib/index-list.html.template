@@ -196,4 +196,11 @@ through the <tt>Require Import</tt> command.</p>
     theories/Corelib/Strings/PrimString.v
     theories/Corelib/Strings/PrimStringAxioms.v
   </dd>
+
+  <dt id="Observational"> <a href="#Observational"><b>Observational</b></a>:
+    Observational equality (requires -allow-rewrite-rules)
+  </dt>
+  <dd>
+    theories/Corelib/Observational/Observational.v
+  </dd>
 </dl>

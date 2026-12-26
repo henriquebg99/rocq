@@ -203,6 +203,16 @@ let boot_module_setup ~cctx coq_module =
     if noinit then [ Arg.A "-noinit" ], []
     else [], [ Path.relative corelib.directory prelude_path ]
 
+(* Extra flags needed to compile some files of the Corelib. They are only
+   understood by [rocq c], not by [coqnative]. *)
+let module_extra_flags ~cctx coq_module =
+  match cctx.Context.boot with
+  | Boot_type.Corelib ->
+    (match Coq_module.prefix coq_module with
+     | ["Observational"] -> [ Arg.A "-allow-rewrite-rules" ]
+     | _ -> [])
+  | NoInit | Regular _ -> []
+
 (* rule generation for a module *)
 let module_rule ~(cctx : Context.t) coq_module =
   let tname, rule = cctx.theory.dirname, cctx.rule in
@@ -218,7 +228,8 @@ let module_rule ~(cctx : Context.t) coq_module =
   (* handle -noinit, inject prelude.vo if needed *)
   let boot_flags, boot_deps = boot_module_setup ~cctx coq_module in
   let coqc_flags = cctx.flags.loadpath @ cctx.flags.user @ cctx.flags.common @ cctx.flags.native_coqc in
-  let vfile_deps, flags = boot_deps @ vfile_deps, boot_flags @ coqc_flags in
+  let extra_flags = module_extra_flags ~cctx coq_module in
+  let vfile_deps, flags = boot_deps @ vfile_deps, boot_flags @ extra_flags @ coqc_flags in
   let vfile_base = Path.basename vfile in
   let timeflags = if Coq_module.with_timing then
       Arg.[A "-time-file"; Path Path.(replace_ext vfile ~ext:".timing")]

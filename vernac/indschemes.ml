@@ -95,6 +95,15 @@ let () =
       optread  = (fun () -> !rewriting_flag) ;
       optwrite = (fun b -> rewriting_flag := b) }
 
+let observational_flag = ref false
+let () =
+  declare_bool_option
+    { optstage = Summary.Stage.Interp;
+      optdepr  = None;
+      optkey   = ["Observational";"Inductives"];
+      optread  = (fun () -> !observational_flag) ;
+      optwrite = (fun b -> observational_flag := b) }
+
 (* Util *)
 let define ~poly ?loc name sigma c types =
   let info = Declare.Info.make ~poly () in
@@ -639,7 +648,10 @@ let declare_default_schemes ?locmap ~poly ?all_depth ~(declare_mind:declare_mind
   if is_eq_flag() then try_declare_beq_scheme kn ~poly ?locmap;
   if !eq_dec_flag then try_declare_eq_decidability kn ~poly ?locmap;
   if !rewriting_flag then map_inductive_block ~poly ?locmap declare_congr_scheme kn n;
-  if !rewriting_flag then map_inductive_block ~poly ?locmap declare_rewriting_schemes kn n
+  if !rewriting_flag then map_inductive_block ~poly ?locmap declare_rewriting_schemes kn n;
+  if !observational_flag then
+    map_inductive_block ~poly ?locmap
+      (fun ?loc ~poly:_ ind -> Observational.declare_inductive_observational_data ?loc ind) kn n
 
 module Internal = struct
   let do_scheme_all ~user_call_scheme ~declare_mind id strpos =
