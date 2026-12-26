@@ -238,6 +238,8 @@ Definition ap_ty5@{a b b' c c' d d' e e' f f' | b < b', c < c', d < d', e < e', 
 Register obseq as core.obseq.type.
 Register obseq_refl as core.obseq.refl.
 Register obseq_sym as core.obseq.sym.
+Register obseq_trans as core.obseq.trans.
+Register ap as core.obseq.ap.
 Register cast as core.obseq.cast.
 Register cast_prop as core.obseq.cast_prop.
 Register cast_refl as core.obseq.cast_refl.

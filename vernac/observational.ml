@@ -981,3 +981,30 @@ let declare_inductive_observational_data ?loc ind =
       let info = get_ind_info ind in
       Array.iteri (fun i _ -> declare_one_constructor ?loc info i) info.consnames;
       if is_closed_type info then declare_identity_rule ?loc info
+
+(** * Equivalences *)
+
+(** Rewrite rule for cast between two inductives related by an equivalence:
+
+      cast@{u v} A B _ ?t ==> fwd ?t
+
+    where [fwd : A -> B] is closed *)
+let declare_equivalence_cast_rule ?loc ~name indA indB fwd =
+  let env = Global.env () in
+  if not (Environ.rewrite_rules_allowed env) then
+    raise Environ.(RewriteRulesNotAllowed Rule);
+  let sigma = Evd.from_env env in
+  let sigma, u = new_level sigma in
+  let sigma, v = new_level sigma in
+  let sigma = lt_level sigma u v in
+  let mk_ind ind = EConstr.mkIndU (ind, EConstr.EInstance.empty) in
+  let tyA = mk_ind indA and tyB = mk_ind indB in
+  let ctxt = [
+    LocalAssum (Context.make_annot (Name (Id.of_string "x")) EConstr.ERelevance.relevant, tyA);
+    LocalAssum (mk_annot "e", make_obseqU (u, v) tyA tyB);
+  ] in
+  let sigma, subst = evar_ctxt ~ignored:(fun k -> Int.equal k 2) env sigma ctxt in
+  let lhs = make_cast (u, v) tyA tyB (EConstr.mkRel 2) (EConstr.mkRel 1) in
+  let rhs = Reductionops.nf_beta env sigma (EConstr.mkApp (EConstr.of_constr fwd, [| EConstr.mkRel 1 |])) in
+  declare_rewrite_rule ?loc sigma [| u; v |] name
+    (EConstr.Vars.substl subst lhs) (EConstr.Vars.substl subst rhs)

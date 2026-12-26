@@ -341,3 +341,22 @@ END
 VERNAC COMMAND EXTEND Print_keys CLASSIFIED AS QUERY
 | [ "Print" "Equivalent" "Keys" ] -> { Feedback.msg_notice (Keys.pr_keys Printer.pr_global) }
 END
+
+(* Equivalences. They are not in g_vernac.mlg because ocamlopt overflows the
+   default stack when that file gets larger *)
+GRAMMAR EXTEND Gram
+  GLOBAL: gallina gallina_ext;
+
+  gallina: TOP
+    [ [ IDENT "Register"; IDENT "Equivalences"; l = LIST1 global ->
+          { VernacRegisterEquivalences l } ] ]
+  ;
+  gallina_ext: TOP
+    [ [ IDENT "Define"; IDENT "Equivalence"; id = identref; ":"; a = global; "<->"; b = global; ":=";
+         "{"; IDENT "fwd"; ":="; fwd = lconstr; ";";
+              IDENT "bwd"; ":="; bwd = lconstr; ";";
+              IDENT "sect"; ":="; sect = lconstr; ";";
+              IDENT "retr"; ":="; retr = lconstr; "}" ->
+          { VernacSynPure (VernacEquivalence (id, a, b, (fwd, bwd, sect, retr))) } ] ]
+  ;
+END
