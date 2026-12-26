@@ -167,9 +167,9 @@ let prop_error () =
 let level_of_sort sigma s = match EConstr.ESorts.kind sigma s with
   | Sorts.Set -> Some Univ.Level.set
   | Sorts.Type u ->
-    begin match List.filter (fun (l, _) -> not (Univ.Level.is_set l)) (Univ.Universe.repr u) with
+    begin match List.filter (fun (l, n) -> not (Univ.Level.is_set l && Int.equal n 0)) (Univ.Universe.repr u) with
       | [] -> Some Univ.Level.set
-      | [l, 0] when List.for_all (fun (_, n) -> n = 0) (Univ.Universe.repr u) -> Some l
+      | [l, 0] -> Some l
       | _ -> None
     end
   | Sorts.Prop -> prop_error ()

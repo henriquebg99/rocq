@@ -283,6 +283,16 @@ Module Type Vec. Inductive v (A : Set) : nat -> Set := c (a : A) n (w : v A n) :
 Module MVec : Vec. Inductive v (A : Set) : nat -> Set := c (a : A) n (w : v A n) : v A (S n). End MVec.
 Check fun A a n v e => eq_refl : MVec.c_cast A (S n) a n v e = MVec.c A a n v.
 
+(* The type of the index is Set, whose universe is not a level *)
+Module SetIndex.
+  Inductive code : Set -> Type := cnat : nat -> code nat | cid (A : Set) (x : code A) : code A.
+  Definition decode (A : Set) (c : code A) : A :=
+    (fix decode A (c : code A) : A := match c in code A return A with cnat n => n | cid A x => decode A x end) A c.
+  Check fun (A B : Set) (e : code A ~ code B) x p =>
+    obseq_refl : cast (code A) (code B) e (cid A x) ~ cid_cast B A x p.
+  Check fun n => eq_refl : decode nat (cid nat (cnat n)) = n.
+End SetIndex.
+
 (** * What is not supported *)
 
 Fail CoInductive stream := sc (n : nat) (s : stream).
